@@ -2,16 +2,17 @@
 <package format="3">
   <name>block_pusher</name>
   <version>0.0.1</version>
-  <description>Simple block-pushing simulation on a 10x10 grid using ROS2 + Gazebo</description>
-  <maintainer email="user@example.com">user</maintainer>
+  <description>Block pusher with TurtleBot3</description>
+  <maintainer email="hehe@email.com">hehe</maintainer>
   <license>MIT</license>
 
-  <exec_depend>rclpy</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>gazebo_msgs</exec_depend>
-  <exec_depend>gazebo_ros</exec_depend>
-
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+
+  <depend>rclpy</depend>
+  <depend>geometry_msgs</depend>
+  <depend>gazebo_msgs</depend>
+  <exec_depend>turtlebot3_gazebo</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

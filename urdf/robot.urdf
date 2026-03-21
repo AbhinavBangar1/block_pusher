@@ -1,77 +1,156 @@
+<?xml version="1.0"?>
 <robot name="cube_robot">
 
-  <!-- BASE -->
+  <!-- BASE LINK -->
   <link name="base_link">
     <visual>
-      <geometry>
-        <box size="0.3 0.3 0.2"/>
-      </geometry>
-      <material name="blue">
-        <color rgba="0.2 0.4 0.8 1"/>
-      </material>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.3 0.3 0.2"/></geometry>
+      <material name="blue"><color rgba="0.2 0.4 0.8 1"/></material>
     </visual>
-
     <collision>
-      <geometry>
-        <box size="0.3 0.3 0.2"/>
-      </geometry>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.3 0.3 0.2"/></geometry>
     </collision>
-
     <inertial>
       <mass value="2.0"/>
-      <inertia ixx="0.02" iyy="0.02" izz="0.02"
+      <inertia ixx="0.02167" iyy="0.02167" izz="0.03000"
                ixy="0" ixz="0" iyz="0"/>
     </inertial>
   </link>
 
-
   <!-- LEFT WHEEL -->
   <link name="left_wheel">
     <visual>
-      <geometry>
-        <cylinder radius="0.05" length="0.02"/>
-      </geometry>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.05" length="0.04"/></geometry>
+      <material name="dark_gray"><color rgba="0.2 0.2 0.2 1"/></material>
     </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.05" length="0.04"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.3"/>
+      <inertia ixx="0.000408" iyy="0.000408" izz="0.000375"
+               ixy="0" ixz="0" iyz="0"/>
+    </inertial>
   </link>
 
   <!-- RIGHT WHEEL -->
   <link name="right_wheel">
     <visual>
-      <geometry>
-        <cylinder radius="0.05" length="0.02"/>
-      </geometry>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.05" length="0.04"/></geometry>
+      <material name="dark_gray"><color rgba="0.2 0.2 0.2 1"/></material>
     </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.05" length="0.04"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.3"/>
+      <inertia ixx="0.000408" iyy="0.000408" izz="0.000375"
+               ixy="0" ixz="0" iyz="0"/>
+    </inertial>
   </link>
 
+  <!-- CASTER WHEEL (rear, frictionless) -->
+  <link name="caster_wheel">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><sphere radius="0.025"/></geometry>
+      <material name="light_gray"><color rgba="0.6 0.6 0.6 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><sphere radius="0.025"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.1"/>
+      <inertia ixx="0.000010" iyy="0.000010" izz="0.000010"
+               ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
 
-  <!-- JOINTS -->
+  <!--
+    JOINTS — wheel orientation explained
+    ─────────────────────────────────────
+    A URDF cylinder's geometry axis is its local Z.
+    The diff-drive plugin rotates joint via <axis xyz="0 0 1"> = local Z.
+
+    We want the wheel to roll in the world-X direction (robot moves forward = +X).
+    That means the wheel's physical spin axis must be world-Y.
+
+    Transform:  rotate joint frame 90° around world-X  →  rpy="1.5707963 0 0"
+    Effect:     local Z  →  world Y   ✓   (wheel spins around Y = rolls in X)
+
+    The earlier broken version used rpy="0 1.5707963 0" (rotate around Y)
+    which maps local Z → world X, so both wheels spin around X and the robot
+    just spins in place instead of translating.
+  -->
   <joint name="left_wheel_joint" type="continuous">
     <parent link="base_link"/>
     <child link="left_wheel"/>
-    <origin xyz="0 0.15 -0.05" rpy="0 1.57 0"/>
+    <origin xyz="0.0 0.17 -0.05" rpy="1.5707963 0 0"/>
     <axis xyz="0 0 1"/>
+    <dynamics damping="0.05" friction="0.05"/>
   </joint>
 
   <joint name="right_wheel_joint" type="continuous">
     <parent link="base_link"/>
     <child link="right_wheel"/>
-    <origin xyz="0 -0.15 -0.05" rpy="0 1.57 0"/>
+    <origin xyz="0.0 -0.17 -0.05" rpy="1.5707963 0 0"/>
     <axis xyz="0 0 1"/>
+    <dynamics damping="0.05" friction="0.05"/>
   </joint>
 
+  <!-- Caster at rear so robot pitches forward into the block -->
+  <joint name="caster_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="caster_wheel"/>
+    <origin xyz="-0.12 0.0 -0.075" rpy="0 0 0"/>
+  </joint>
 
-  <!-- DIFF DRIVE PLUGIN -->
+  <!-- GAZEBO OVERRIDES -->
+  <gazebo reference="base_link">
+    <material>Gazebo/Blue</material>
+  </gazebo>
+
+  <gazebo reference="left_wheel">
+    <material>Gazebo/DarkGray</material>
+    <mu1>1.5</mu1>
+    <mu2>1.5</mu2>
+    <kp>1000000.0</kp>
+    <kd>1.0</kd>
+  </gazebo>
+
+  <gazebo reference="right_wheel">
+    <material>Gazebo/DarkGray</material>
+    <mu1>1.5</mu1>
+    <mu2>1.5</mu2>
+    <kp>1000000.0</kp>
+    <kd>1.0</kd>
+  </gazebo>
+
+  <gazebo reference="caster_wheel">
+    <material>Gazebo/Gray</material>
+    <mu1>0.0</mu1>
+    <mu2>0.0</mu2>
+  </gazebo>
+
+  <!-- DIFFERENTIAL DRIVE PLUGIN -->
   <gazebo>
-    <plugin name="diff_drive" filename="libgazebo_ros_diff_drive.so">
-      <left_joint>left_wheel_joint</left_joint>
-      <right_joint>right_wheel_joint</right_joint>
-
-      <wheel_separation>0.3</wheel_separation>
-      <wheel_radius>0.05</wheel_radius>
-
-      <cmd_vel_topic>/cmd_vel</cmd_vel_topic>
-      <odometry_topic>/odom</odometry_topic>
-
+    <plugin name="planar_move" filename="libgazebo_ros_planar_move.so">
+      <ros>
+        <remapping>cmd_vel:=cmd_vel</remapping>
+        <remapping>odometry:=odom</remapping>
+      </ros>
+      <update_rate>50</update_rate>
+      <publish_rate>10</publish_rate>
+      <publish_odom>true</publish_odom>
+      <publish_odom_tf>true</publish_odom_tf>
+      <odometry_frame>odom</odometry_frame>
       <robot_base_frame>base_link</robot_base_frame>
     </plugin>
   </gazebo>

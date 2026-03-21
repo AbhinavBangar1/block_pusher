@@ -2,18 +2,23 @@ cmake_minimum_required(VERSION 3.8)
 project(block_pusher)
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
 
-# Install Python scripts
+# Install Python package (makes it importable)
+ament_python_install_package(${PROJECT_NAME})
+
+# Install Python scripts to lib/ (creates the libexec entry)
 install(PROGRAMS
-  scripts/push_planner.py
+  block_pusher/push_planner.py
   DESTINATION lib/${PROJECT_NAME}
+  RENAME push_planner
 )
 
-# Install directories
+# Install launch, worlds, urdf directories
 install(DIRECTORY
   launch
-  urdf
   worlds
+  urdf
   DESTINATION share/${PROJECT_NAME}
 )
 

@@ -1,91 +1,81 @@
-"""
-launch/block_pusher.launch.py
-Launches:
-  1. Gazebo with grid_world.world
-  2. robot_state_publisher  (for TF)
-  3. spawn_entity           (drops the URDF robot into Gazebo)
-  4. push_planner node
-"""
-
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (
-    IncludeLaunchDescription,
-    TimerAction,
-)
+from launch.actions import IncludeLaunchDescription, SetEnvironmentVariable, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 
-
 def generate_launch_description():
+    pkg_share = get_package_share_directory('block_pusher')
+    launch_file_dir = os.path.join(get_package_share_directory('turtlebot3_gazebo'), 'launch')
+    pkg_gazebo_ros = get_package_share_directory('gazebo_ros')
+    world_file = os.path.join(pkg_share, 'worlds', 'grid_world.world')
 
-    pkg_share   = get_package_share_directory('block_pusher')
-    gazebo_ros  = get_package_share_directory('gazebo_ros')
+    set_model = SetEnvironmentVariable('TURTLEBOT3_MODEL', 'burger')
 
-    world_file  = os.path.join(pkg_share, 'worlds', 'grid_world.world')
-    urdf_file   = os.path.join(pkg_share, 'urdf',   'robot.urdf')
-
-    # ── 1. Gazebo ────────────────────────────────────────────────────────────
-    gazebo = IncludeLaunchDescription(
+    gzserver_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(gazebo_ros, 'launch', 'gazebo.launch.py')
-        ),
-        launch_arguments={'world': world_file, 'verbose': 'false'}.items(),
+            os.path.join(pkg_gazebo_ros, 'launch', 'gzserver.launch.py')),
+        launch_arguments={'world': world_file}.items()
     )
 
-    # ── 2. Robot state publisher (publishes /robot_description + TF) ─────────
-    with open(urdf_file, 'r') as f:
-        robot_description = f.read()
-
-    rsp = Node(
-        package='robot_state_publisher',
-        executable='robot_state_publisher',
-        name='robot_state_publisher',
-        parameters=[{'robot_description': robot_description}],
-        output='screen',
+    gzclient_cmd = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_gazebo_ros, 'launch', 'gzclient.launch.py'))
     )
 
-    # ── 3. Spawn robot into Gazebo at grid position (1, 1) ───────────────────
-    #    The robot starts at intersection (1,1) facing +X
-    # Spawn robot - delayed 35s to let Gazebo plugins load first
-    spawn = TimerAction(
-        period=5.0,
-        actions=[
-            Node(
-                package='gazebo_ros',
-                executable='spawn_entity.py',
-                name='spawn_robot',
-                arguments=[
-                    '-entity',        'cube_robot',
-                    '-topic',         '/robot_description',
-                    '-x', '1.0',
-                    '-y', '1.0',
-                    '-z', '0.1',
-                    '-Y', '0.0',
-                    '-spawn_service_timeout', '60',
-                ],
-                output='screen',
-            )
-        ],
+    robot_state_publisher_cmd = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(launch_file_dir, 'robot_state_publisher.launch.py')),
+        launch_arguments={'use_sim_time': 'true'}.items()
     )
 
-    # Planner starts 15s after spawn
-    planner = TimerAction(
+    # Delay spawn until gzserver is fully ready
+    spawn_turtlebot_cmd = TimerAction(
         period=8.0,
-        actions=[
-            Node(
-                package='block_pusher',
-                executable='push_planner.py',
-                name='push_planner',
-                output='screen',
-            )
-        ],
+        actions=[IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(launch_file_dir, 'spawn_turtlebot3.launch.py')),
+            launch_arguments={
+                'x_pose': '1.0',
+                'y_pose': '1.0',
+                'z_pose': '0.01'
+            }.items()
+        )]
+    )
+
+    # Delay planner until robot is spawned and topics are live
+    planner_node = TimerAction(
+        period=15.0,
+        actions=[Node(
+            package='block_pusher',
+            executable='push_planner',
+            name='push_planner',
+            output='screen'
+        )]
     )
 
     return LaunchDescription([
-        gazebo,
-        rsp,
-        spawn,
-        planner,
+        set_model,
+        gzserver_cmd,
+        gzclient_cmd,
+        robot_state_publisher_cmd,
+        spawn_turtlebot_cmd,   # starts at t=8s
+        planner_node,          # starts at t=15s
     ])
+
+# """
+# launch/block_pusher.launch.py
+# ─────────────────────────────
+# Launches (in order):
+#   1. Gazebo  – loads grid_world.world
+#   2. robot_state_publisher  – publishes /robot_description + TF
+#   3. spawn_entity  (t+5 s) – drops URDF robot into Gazebo at (1, 1)
+#   4. push_planner  (t+12 s) – starts block-push logic after robot settles
+
+# Timing notes
+# ────────────
+# • Gazebo + plugins need ~4–5 s to be ready for /spawn_entity.
+# • The robot needs ~2–3 s after spawn to settle on the ground before
+#   the planner starts sending velocity commands.
+# """
