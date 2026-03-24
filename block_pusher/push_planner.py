@@ -7,6 +7,7 @@ Every move = two atomic steps:
   2. DRIVE straight until waypoint reached (angular=0)
 
 No mixed linear+angular. No grid lock. No intersection check.
+After every push: REVERSE one cell back before replanning.
 """
 import rclpy
 from rclpy.node import Node
@@ -16,20 +17,16 @@ from gazebo_msgs.msg import ModelStates
 import math
 
 # ── Robot limits ──────────────────────────────────────────────────────────────
-MAX_LINEAR  = 0.15   # m/s
-MAX_ANGULAR = 1.0    # rad/s — slower rotation = less overshoot
+MAX_LINEAR  = 0.15
+MAX_ANGULAR = 1.0
 
 # ── Velocity profiles ─────────────────────────────────────────────────────────
-# v = min(MAX, sqrt(2 * DECEL * remaining))
-# Naturally ramps down to near-zero at target
-LIN_DECEL   = 0.10   # m/s²
-ANG_DECEL   = 0.3  # rad/s²
+LIN_DECEL   = 0.10
+ANG_DECEL   = 0.3
 
 # ── Thresholds ────────────────────────────────────────────────────────────────
-WAYPOINT_TOL = 0.08  # m   — close enough to waypoint
-HEADING_TOL  = 0.02  # rad — close enough to target heading (~2.3°)
-PUSH_TOL     = 0.40  # m   — block moved enough for one cell
-DRIFT_TOL    = 0.15  # m   — perpendicular block drift needing correction
+WAYPOINT_TOL = 0.08
+HEADING_TOL  = 0.02
 
 # ── World ─────────────────────────────────────────────────────────────────────
 BLOCK_MODEL  = 'block'
@@ -43,11 +40,12 @@ WEST  =  math.pi
 SOUTH = -math.pi / 2.0
 
 # ── States ────────────────────────────────────────────────────────────────────
-IDLE     = 'IDLE'
-ROTATING = 'ROTATING'
-DRIVING  = 'DRIVING'
-PUSHING  = 'PUSHING'
-DONE     = 'DONE'
+IDLE      = 'IDLE'
+ROTATING  = 'ROTATING'
+DRIVING   = 'DRIVING'
+PUSHING   = 'PUSHING'
+REVERSING = 'REVERSING'
+DONE      = 'DONE'
 
 
 def yaw_from_q(q):
@@ -79,15 +77,18 @@ class PushPlanner(Node):
         self.rx = self.ry = self.ryaw = None
         self.bx = self.by = None
 
-        self.state        = IDLE
-        self.waypoints    = []       # list of (x, y) float targets
-        self.target_x     = None
-        self.target_y     = None
-        self.target_yaw   = None
-        self.then_push    = False
-        self._push_pending = False
-        self.push_goal_x  = None
-        self.push_goal_y  = None
+        self.state             = IDLE
+        self.waypoints         = []
+        self.target_x          = None
+        self.target_y          = None
+        self.target_yaw        = None
+        self.then_push         = False
+        self._push_pending     = False
+        self.push_goal_x       = None
+        self.push_goal_y       = None
+        self._reverse_target_x = None
+        self._reverse_target_y = None
+        self._aligned_ticks    = 0
 
         self.create_timer(0.05, self._loop)
         self.create_timer(1.0,  self._print)
@@ -123,47 +124,34 @@ class PushPlanner(Node):
     def _loop(self):
         if self.rx is None or self.bx is None:
             return
-        if   self.state == IDLE:     self._do_idle()
-        elif self.state == ROTATING: self._do_rotate()
-        elif self.state == DRIVING:  self._do_drive()
-        elif self.state == PUSHING:  self._do_push()
-        elif self.state == DONE:     self._stop()
+        if   self.state == IDLE:      self._do_idle()
+        elif self.state == ROTATING:  self._do_rotate()
+        elif self.state == DRIVING:   self._do_drive()
+        elif self.state == PUSHING:   self._do_push()
+        elif self.state == REVERSING: self._do_reverse()
+        elif self.state == DONE:      self._stop()
 
     # ── IDLE ──────────────────────────────────────────────────────────────────
 
     def _do_idle(self):
-        bxi = snap(self.bx)
-        byi = snap(self.by)
-
-        if bxi < TARGET_X:
-            # Check Y drift (perpendicular to push direction)
-            y_drift = abs(self.by - byi)
-            if y_drift >= DRIFT_TOL:
-                self.get_logger().info(
-                    f'Y drift={y_drift:.2f} — correcting')
-                self._plan_correction(bxi, byi, axis='y')
-                return
-
-            self.push_goal_x = bxi + 1
+        # Float comparison throughout — never snap() for decisions
+        if self.bx < TARGET_X - 0.10:
+            bxi = snap(self.bx)
+            byi = snap(self.by)
+            self.push_goal_x = TARGET_X
             self.push_goal_y = byi
             self.get_logger().info(
-                f'Push +X  block=({bxi},{byi})  '
+                f'Push +X  block=({self.bx:.2f},{self.by:.2f})  '
                 f'approach=({bxi-1},{byi})')
             self._go_to(bxi - 1, byi, then_push=True)
 
-        elif byi < TARGET_Y:
-            # Check X drift (perpendicular to push direction)
-            x_drift = abs(self.bx - bxi)
-            if x_drift >= DRIFT_TOL:
-                self.get_logger().info(
-                    f'X drift={x_drift:.2f} — correcting')
-                self._plan_correction(bxi, byi, axis='x')
-                return
-
+        elif self.by < TARGET_Y - 0.10:
+            bxi = snap(self.bx)
+            byi = snap(self.by)
             self.push_goal_x = bxi
-            self.push_goal_y = byi + 1
+            self.push_goal_y = TARGET_Y
             self.get_logger().info(
-                f'Push +Y  block=({bxi},{byi})  '
+                f'Push +Y  block=({self.bx:.2f},{self.by:.2f})  '
                 f'approach=({bxi},{byi-1})')
             self._go_to(bxi, byi - 1, then_push=True)
 
@@ -171,31 +159,7 @@ class PushPlanner(Node):
             self.get_logger().info('DONE — block at target!')
             self.state = DONE
 
-    # ── Drift correction ──────────────────────────────────────────────────────
-
-    def _plan_correction(self, bxi, byi, axis):
-        if axis == 'y':
-            if self.by > byi:
-                # Drifted north → push south → approach from north
-                self.push_goal_x = bxi
-                self.push_goal_y = byi
-                self._go_to(bxi, byi + 1, then_push=True)
-            else:
-                # Drifted south → push north → approach from south
-                self.push_goal_x = bxi
-                self.push_goal_y = byi
-                self._go_to(bxi, byi - 1, then_push=True)
-        else:
-            if self.bx > bxi:
-                self.push_goal_x = bxi
-                self.push_goal_y = byi
-                self._go_to(bxi + 1, byi, then_push=True)
-            else:
-                self.push_goal_x = bxi
-                self.push_goal_y = byi
-                self._go_to(bxi - 1, byi, then_push=True)
-
-    # ── Path planner: integer grid waypoints, X-first then Y ─────────────────
+    # ── Path planner ──────────────────────────────────────────────────────────
 
     def _go_to(self, gx, gy, then_push=False):
         self.then_push = then_push
@@ -230,7 +194,7 @@ class PushPlanner(Node):
         self.target_x = nx
         self.target_y = ny
 
-        # Compute required heading from current position to waypoint
+        # Snapped position → always exact cardinal heading
         dx = nx - float(snap(self.rx))
         dy = ny - float(snap(self.ry))
         self.target_yaw = math.atan2(dy, dx)
@@ -240,18 +204,15 @@ class PushPlanner(Node):
             f'heading={math.degrees(self.target_yaw):.1f}°')
         self.state = ROTATING
 
-    # ── ROTATING: pure angular, zero linear ───────────────────────────────────
+    # ── ROTATING ──────────────────────────────────────────────────────────────
 
     def _do_rotate(self):
         err = wrap(self.target_yaw - self.ryaw)
 
         if abs(err) < HEADING_TOL:
             self._stop()
-            # Wait here — do NOT transition yet
-            # Next tick will have near-zero angular velocity
-            # Only transition when BOTH heading error AND rate are small
-            self._aligned_ticks = getattr(self, '_aligned_ticks', 0) + 1
-            if self._aligned_ticks >= 8:   # 8 × 0.05s = 0.4s standstill
+            self._aligned_ticks += 1
+            if self._aligned_ticks >= 8:   # 0.4s full stop before moving
                 self._aligned_ticks = 0
                 if self._push_pending:
                     self._push_pending = False
@@ -260,16 +221,14 @@ class PushPlanner(Node):
                     self.state = DRIVING
             return
 
-        self._aligned_ticks = 0   # reset if heading drifts out
-
-        # Trapezoidal: slows as heading approaches target
+        self._aligned_ticks = 0
         speed = min(MAX_ANGULAR, math.sqrt(2.0 * ANG_DECEL * abs(err)))
         msg   = Twist()
-        msg.linear.x  = 0.0          # ← strictly zero
+        msg.linear.x  = 0.0
         msg.angular.z = math.copysign(speed, err)
         self.cmd_pub.publish(msg)
 
-    # ── DRIVING: pure linear, zero angular ────────────────────────────────────
+    # ── DRIVING ───────────────────────────────────────────────────────────────
 
     def _do_drive(self):
         dx   = self.target_x - self.rx
@@ -283,18 +242,15 @@ class PushPlanner(Node):
             self._next_waypoint()
             return
 
-        # Trapezoidal: slows as robot approaches waypoint
         speed = min(MAX_LINEAR, math.sqrt(2.0 * LIN_DECEL * dist))
         msg   = Twist()
         msg.linear.x  = speed
-        msg.angular.z = 0.0          # ← strictly zero
+        msg.angular.z = 0.0
         self.cmd_pub.publish(msg)
 
-    # ── PUSHING: pure linear into block ───────────────────────────────────────
+    # ── PUSHING ───────────────────────────────────────────────────────────────
 
     def _start_push(self):
-        # Always push in a cardinal direction — never diagonal
-        # Direction determined by which axis needs more movement
         dx = self.push_goal_x - snap(self.bx)
         dy = self.push_goal_y - snap(self.by)
 
@@ -311,21 +267,63 @@ class PushPlanner(Node):
         self.state         = ROTATING
 
     def _do_push(self):
-        # Check only the axis being pushed
-        if self.target_yaw == EAST or self.target_yaw == WEST:
-            done = snap(self.bx) >= self.push_goal_x
-        else:
-            done = snap(self.by) >= self.push_goal_y
+        # Float done check — never snap()
+        if self.target_yaw == EAST:
+            done = self.bx >= float(self.push_goal_x) - 0.10
+        elif self.target_yaw == WEST:
+            done = self.bx <= float(self.push_goal_x) + 0.10
+        elif self.target_yaw == NORTH:
+            done = self.by >= float(self.push_goal_y) - 0.10
+        else:  # SOUTH
+            done = self.by <= float(self.push_goal_y) + 0.10
 
         if done:
             self.get_logger().info(
                 f'  push done  block=({self.bx:.2f},{self.by:.2f})')
             self._stop()
-            self.state = IDLE
+
+            # Reverse one cell back so next approach doesn't go through block
+            if self.target_yaw == EAST:
+                self._reverse_target_x = float(snap(self.rx) - 1)
+                self._reverse_target_y = float(snap(self.ry))
+            elif self.target_yaw == WEST:
+                self._reverse_target_x = float(snap(self.rx) + 1)
+                self._reverse_target_y = float(snap(self.ry))
+            elif self.target_yaw == NORTH:
+                self._reverse_target_x = float(snap(self.rx))
+                self._reverse_target_y = float(snap(self.ry) - 1)
+            else:  # SOUTH
+                self._reverse_target_x = float(snap(self.rx))
+                self._reverse_target_y = float(snap(self.ry) + 1)
+
+            self.get_logger().info(
+                f'  reversing to ({self._reverse_target_x:.0f},'
+                f'{self._reverse_target_y:.0f})')
+            self.state = REVERSING
             return
 
         msg = Twist()
         msg.linear.x  = MAX_LINEAR
+        msg.angular.z = 0.0
+        self.cmd_pub.publish(msg)
+
+    # ── REVERSING ─────────────────────────────────────────────────────────────
+
+    def _do_reverse(self):
+        dx   = self._reverse_target_x - self.rx
+        dy   = self._reverse_target_y - self.ry
+        dist = math.hypot(dx, dy)
+
+        if dist < WAYPOINT_TOL:
+            self.get_logger().info('  reverse done')
+            self._stop()
+            self.state = IDLE
+            return
+
+        # Pure reverse — negative linear, zero angular
+        speed = min(MAX_LINEAR, math.sqrt(2.0 * LIN_DECEL * dist))
+        msg   = Twist()
+        msg.linear.x  = -speed
         msg.angular.z = 0.0
         self.cmd_pub.publish(msg)
 
